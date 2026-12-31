@@ -6,6 +6,8 @@ import {
   deleteProviderConnection,
 } from "@/models";
 import { toProviderConnectionResponse, usesAwsCredentialForm } from "@/lib/providerConnectionResponse";
+import { toSafeProviderErrorDetails } from "@/lib/providerError";
+import { mergeAwsProviderSpecificData } from "@/lib/providerConnectionUpdate";
 
 function normalizeProxyConfig(body = {}) {
   const hasAnyProxyField =
@@ -72,7 +74,7 @@ export async function GET(request, { params }) {
 
     return NextResponse.json({ connection: toProviderConnectionResponse(connection) });
   } catch (error) {
-    console.log("Error fetching connection:", error);
+    console.error("Error fetching connection:", toSafeProviderErrorDetails(error));
     return NextResponse.json({ error: "Failed to fetch connection" }, { status: 500 });
   }
 }
@@ -90,8 +92,6 @@ export async function PUT(request, { params }) {
       isActive,
       apiKey,
       testStatus,
-      lastError,
-      lastErrorAt,
       providerSpecificData
     } = body;
 
@@ -118,8 +118,6 @@ export async function PUT(request, { params }) {
     if (isActive !== undefined) updateData.isActive = isActive;
     if (apiKey && existing.authType === "apikey") updateData.apiKey = apiKey;
     if (testStatus !== undefined) updateData.testStatus = testStatus;
-    if (lastError !== undefined) updateData.lastError = lastError;
-    if (lastErrorAt !== undefined) updateData.lastErrorAt = lastErrorAt;
 
     if (
       shouldMergeProviderSpecificData(
@@ -131,18 +129,12 @@ export async function PUT(request, { params }) {
     ) {
       const incomingProviderSpecificData = { ...(providerSpecificData || {}) };
       const isAwsCredential = usesAwsCredentialForm(existing.provider);
-      // The edit form cannot read the stored token back. An empty password field means
-      // keep the saved credential; null explicitly removes it.
-      if (isAwsCredential && incomingProviderSpecificData.sessionToken === "") {
-        delete incomingProviderSpecificData.sessionToken;
-      }
-      updateData.providerSpecificData = {
-        ...(existing.providerSpecificData || {}),
-        ...incomingProviderSpecificData,
-      };
-      if (isAwsCredential && incomingProviderSpecificData.sessionToken === null) {
-        delete updateData.providerSpecificData.sessionToken;
-      }
+      updateData.providerSpecificData = isAwsCredential
+        ? mergeAwsProviderSpecificData(existing.providerSpecificData || {}, incomingProviderSpecificData)
+        : {
+            ...(existing.providerSpecificData || {}),
+            ...incomingProviderSpecificData,
+          };
 
       if (proxyConfig.hasAnyProxyField) {
         updateData.providerSpecificData.connectionProxyEnabled = proxyConfig.connectionProxyEnabled;
@@ -163,7 +155,7 @@ export async function PUT(request, { params }) {
 
     return NextResponse.json({ connection: toProviderConnectionResponse(updated) });
   } catch (error) {
-    console.log("Error updating connection:", error);
+    console.error("Error updating connection:", toSafeProviderErrorDetails(error));
     return NextResponse.json({ error: "Failed to update connection" }, { status: 500 });
   }
 }
@@ -180,7 +172,7 @@ export async function DELETE(request, { params }) {
 
     return NextResponse.json({ message: "Connection deleted successfully" });
   } catch (error) {
-    console.log("Error deleting connection:", error);
+    console.error("Error deleting connection:", toSafeProviderErrorDetails(error));
     return NextResponse.json({ error: "Failed to delete connection" }, { status: 500 });
   }
 }
